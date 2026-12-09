@@ -449,7 +449,7 @@ public:
         const auto set=[&](const char* title_key,const char* detail_key,NVGcolor color) {
             title=ui::Text(title_key);detail=ui::Text(detail_key);tone=color;
         };
-        if(const auto notice=endfield ? endfield::DescribeLauncherStatus(status) : std::nullopt) {
+        if(const auto notice=endfield ? endfield::DescribeLauncherStatus(status,status_code) : std::nullopt) {
             set(notice->title,notice->detail,notice->needs_action ? kAmber : kAccent);
             if(notice->needs_action) {
                 std::string numbers="["+ui::Text("Code")+" "+std::to_string(status_code);
@@ -1014,6 +1014,11 @@ void NativeTab::endfield_start_worker(std::shared_ptr<State> state,
         if(stopped()) return;
         state->event(key,code,http);
     };
+    const endfield::api::TimestampRetryObserver on_timestamp_retry=
+        [&](long code,long http,bool has_server_timestamp) {
+            state->event(has_server_timestamp ? "ENDFIELD_TIMESTAMP_RETRY_WITH_SERVER_TIME"
+                : "ENDFIELD_TIMESTAMP_RETRY_WITHOUT_SERVER_TIME",static_cast<int>(code),http,false);
+        };
     try {
         busy.armed=true;state->active=true;
         // Keep the persisted passport token intact. Obtain separate short-lived
@@ -1030,7 +1035,7 @@ void NativeTab::endfield_start_worker(std::shared_ptr<State> state,
         }
         state->event("ENDFIELD_CLOUD_TICKETS_READY");
         const auto exchanged=endfield::api::Exchange(tickets.credentials->hg_token,
-                                                       tickets.credentials->u8_token,&job->stop);
+            tickets.credentials->u8_token,&job->stop,on_timestamp_retry);
         if(stopped()) {state->event("LAUNCH_CANCELLED");return;}
         if(!exchanged.session) {
             state->event("ENDFIELD_STREAM_LOGIN_FAILED",
@@ -1042,7 +1047,7 @@ void NativeTab::endfield_start_worker(std::shared_ptr<State> state,
         state->event("CHECK_SERVICE");
         // The official getNodeList(callback,error) uses the tenant list.
         auto nodes=endfield::api::GetNodeList(login_session.login_session_id,
-                                                    login_session.tenant_key,&job->stop);
+            login_session.tenant_key,&job->stop,on_timestamp_retry);
         if(stopped()) {state->event("LAUNCH_CANCELLED");return;}
         if(nodes.nodes.empty()) {fail("ENDFIELD_STREAM_NODES_FAILED",static_cast<int>(nodes.error.code),nodes.error.http);return;}
         if(nodes.nodes.size()>1 && AutoTestEnabled(opennow::AppHomePath()+"/cloudgenshin-autotest.txt") &&
@@ -1068,7 +1073,8 @@ void NativeTab::endfield_start_worker(std::shared_ptr<State> state,
             inputs.node_id=node.node_id;
             for(int attempt=0;attempt<4;++attempt) {
                 state->event("ENDFIELD_DISPATCH_REQUESTED");
-                dispatched=endfield::api::Dispatch(login_session.login_session_id,inputs,&job->stop);
+                dispatched=endfield::api::Dispatch(login_session.login_session_id,
+                    inputs,&job->stop,on_timestamp_retry);
                 // Official 21002: the previous game's save is being processed.
                 // Keep the valid login and give it a bounded, cancellable wait.
                 if(dispatched.state || dispatched.error.code!=21002 || attempt==3) break;
@@ -1113,11 +1119,15 @@ void NativeTab::endfield_start_worker(std::shared_ptr<State> state,
                 for(int slice=0;slice<20 && !stopped();++slice)
                     WaitFor(job->stop,std::chrono::milliseconds(100));
                 if(stopped()) break;
-                const auto polled=endfield::api::Poll(login_session.login_session_id,session_id,&job->stop);
+                const auto polled=endfield::api::Poll(login_session.login_session_id,
+                    session_id,&job->stop,on_timestamp_retry);
                 if(!polled.state) {
                     // Server-side cancel now exists; answer stop even on a failed poll.
                     if(stopped()) break;
-                    if(++failures>=3) {fail("ENDFIELD_STREAM_QUEUE_FAILED",static_cast<int>(polled.error.code));return;}
+                    if(++failures>=3) {
+                        fail("ENDFIELD_STREAM_QUEUE_FAILED",static_cast<int>(polled.error.code),polled.error.http);
+                        return;
+                    }
                     continue;
                 }
                 failures=0;
@@ -1515,6 +1525,7 @@ void NativeTab::draw(NVGcontext* vg,float x,float y,float width,float height,brl
     bool endfield_ready=false;
     bool endfield_starting=false;
     std::string status;
+    int status_code=0;
     {
         std::lock_guard lock(state_->mutex);
         signed_in=state_->authorization.has_value();
@@ -1523,6 +1534,7 @@ void NativeTab::draw(NVGcontext* vg,float x,float y,float width,float height,brl
         endfield=state_->endfield_selected;
         working=state_->active;
         status=state_->status;
+        status_code=state_->status_code;
         endfield_ready=state_->endfield_ready;
         if (!state_->active && !state_->cancelled && state_->startup && state_->authorization) {
             startup=std::move(state_->startup);state_->startup.reset();startup_authorization=*state_->authorization;
@@ -1577,7 +1589,7 @@ void NativeTab::draw(NVGcontext* vg,float x,float y,float width,float height,brl
             // A running queue must not be confused by a login wipe.
             endfield_clear_->setVisibility(mode==2 ? brls::Visibility::GONE : brls::Visibility::VISIBLE);
         }
-        const auto notice=endfield::DescribeLauncherStatus(status);
+        const auto notice=endfield::DescribeLauncherStatus(status,status_code);
         const char* hint=notice ? notice->detail : mode==2 ? "The official service is preparing your session"
             : mode==1 ? "Ready to start."
             : "Scan with Skland and confirm on your phone.";

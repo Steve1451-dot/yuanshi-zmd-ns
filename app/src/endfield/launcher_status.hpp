@@ -1,5 +1,6 @@
 #pragma once
 
+#include "endfield/hg_api.hpp"
 #include "endfield/hg_login.hpp"
 #include <optional>
 #include <string_view>
@@ -24,7 +25,12 @@ struct LauncherNotice {
     const char* detail;
     bool needs_action;
 };
-inline std::optional<LauncherNotice> DescribeLauncherStatus(std::string_view status) {
+inline std::optional<LauncherNotice> DescribeLauncherStatus(std::string_view status, long code=0) {
+    constexpr const char* sync_time="Sync the Switch system clock via the internet, then try again.";
+    const bool timestamp_error=api::IsTimestampError(code);
+    if(status=="ENDFIELD_STREAM_LOGIN_FAILED")
+        return LauncherNotice{"Could not start the cloud session",
+            timestamp_error ? sync_time : "The cloud session could not start. Try again.",true};
     if(status=="ENDFIELD_GAME_AUTH_VERIFICATION_REQUIRED")
         return LauncherNotice{"Device confirmation required",
             "Complete device confirmation in the official client, then try Start again.",true};
@@ -39,10 +45,13 @@ inline std::optional<LauncherNotice> DescribeLauncherStatus(std::string_view sta
             "Waiting for the official service. You can still cancel.",false};
     if(status=="ENDFIELD_STREAM_DISPATCH_FAILED")
         return LauncherNotice{"Could not join the queue",
-            "The launch request failed. Login is kept.",true};
+            timestamp_error ? sync_time : "The launch request failed. Login is kept.",true};
+    if(status=="ENDFIELD_STREAM_QUEUE_FAILED")
+        return LauncherNotice{"Queue interrupted",
+            timestamp_error ? sync_time : "The queue was interrupted. Select Start to try again.",true};
     if(status=="ENDFIELD_STREAM_NODES_FAILED")
         return LauncherNotice{"Could not choose a server",
-            "No usable server was returned. Login is kept.",true};
+            timestamp_error ? sync_time : "No usable server was returned. Login is kept.",true};
     return std::nullopt;
 }
 inline bool PublishesLauncherStatus(std::string_view event,bool requested) {

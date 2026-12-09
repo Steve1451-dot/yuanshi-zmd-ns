@@ -64,10 +64,6 @@ bool RetryableServerError(long code) {
     return code == 408 || code == -1 || (code >= 500 && code <= 599);
 }
 
-bool TimestampError(long code) {
-    return code == 11121 || code == 11201;
-}
-
 std::vector<std::string> BuildRequestHeaders(const std::string& method,
                                              const std::string& path,
                                              const std::string& body, bool has_body,
@@ -104,7 +100,9 @@ std::vector<std::string> BuildRequestHeaders(const std::string& method,
 Envelope PerformRequest(const std::string& method, const std::string& path,
                         const std::string& body, bool has_body,
                         const std::string& login_session_id,
-                        const std::atomic_bool* cancelled=nullptr,long timeout_ms=kTimeoutMs) {
+                        const std::atomic_bool* cancelled,
+                        const TimestampRetryObserver& on_timestamp_retry={},
+                        long timeout_ms=kTimeoutMs) {
     const std::string url = std::string(kCloudServerUrl) + path;
     opennow::HttpClient client;
     opennow::HttpTransferControl control;
@@ -155,8 +153,10 @@ Envelope PerformRequest(const std::string& method, const std::string& path,
                     std::this_thread::sleep_for(std::chrono::milliseconds(kTransportRetryDelayMs));
                 continue;
             }
-            if (!timestamp_retry_used && (TimestampError(envelope.code) || stale)) {
+            if (!timestamp_retry_used && (IsTimestampError(envelope.code) || stale)) {
                 timestamp_retry_used = true;
+                if (on_timestamp_retry)
+                    on_timestamp_retry(envelope.code, envelope.http, server_time > 0);
                 continue;
             }
         }
@@ -175,7 +175,8 @@ ApiError ToApiError(const Envelope& envelope) {
 }  // namespace
 
 ExchangeResult Exchange(const std::string& hg_token, const std::string& u8_token,
-                        const std::atomic_bool* cancelled) {
+                        const std::atomic_bool* cancelled,
+                        const TimestampRetryObserver& on_timestamp_retry) {
     ExchangeResult result;
     if (hg_token.empty() || hg_token.size() > 4096 || u8_token.empty() || u8_token.size()>4096) {
         result.error = {-9, "cloud credentials missing or too long"};
@@ -187,7 +188,8 @@ ExchangeResult Exchange(const std::string& hg_token, const std::string& u8_token
         return result;
     }
     const std::string body = BuildExchangeBody(hg_token, u8_token, key.public_jwk());
-    const Envelope envelope = PerformRequest("POST", "/api/v1/user/exchange", body, true, "",cancelled);
+    const Envelope envelope =
+        PerformRequest("POST", "/api/v1/user/exchange", body, true, "", cancelled, on_timestamp_retry);
     if (!envelope.success) {
         result.error = ToApiError(envelope);
         if (result.error.message.empty()) result.error.message = "exchange failed";
@@ -208,7 +210,8 @@ ExchangeResult Exchange(const std::string& hg_token, const std::string& u8_token
 }
 
 DispatchResult Dispatch(const std::string& login_session_id, const DispatchInputs& inputs,
-                        const std::atomic_bool* cancelled) {
+                        const std::atomic_bool* cancelled,
+                        const TimestampRetryObserver& on_timestamp_retry) {
     DispatchResult result;
     if (login_session_id.empty() || inputs.tenant_key.empty() || inputs.game_id.empty()) {
         result.error = {-1, "dispatch arguments missing"};
@@ -216,7 +219,8 @@ DispatchResult Dispatch(const std::string& login_session_id, const DispatchInput
     }
     const std::string body = BuildDispatchBody(inputs);
     const Envelope envelope =
-        PerformRequest("POST", "/api/v1/session/dispatch", body, true, login_session_id,cancelled);
+        PerformRequest("POST", "/api/v1/session/dispatch", body, true, login_session_id,
+                       cancelled, on_timestamp_retry);
     if (!envelope.success) {
         result.error = ToApiError(envelope);
         return result;
@@ -231,14 +235,16 @@ DispatchResult Dispatch(const std::string& login_session_id, const DispatchInput
 }
 
 PollResult Poll(const std::string& login_session_id, const std::string& session_id,
-                const std::atomic_bool* cancelled) {
+                const std::atomic_bool* cancelled,
+                const TimestampRetryObserver& on_timestamp_retry) {
     PollResult result;
     if (login_session_id.empty() || session_id.empty()) {
         result.error = {-1, "poll arguments missing"};
         return result;
     }
     const std::string path = "/api/v1/session/poll/" + session_id;
-    const Envelope envelope = PerformRequest("GET", path, "", false, login_session_id,cancelled);
+    const Envelope envelope =
+        PerformRequest("GET", path, "", false, login_session_id, cancelled, on_timestamp_retry);
     if (!envelope.success) {
         result.error = ToApiError(envelope);
         return result;
@@ -246,6 +252,7 @@ PollResult Poll(const std::string& login_session_id, const std::string& session_
     auto state = ParseQueueState(envelope.data_json);
     if (!state) {
         result.error = {-1, "poll response parse failed"};
+        result.error.http = envelope.http;
         return result;
     }
     result.state = std::move(*state);
@@ -256,13 +263,14 @@ ApiError Cancel(const std::string& login_session_id, const std::string& session_
     if (login_session_id.empty() || session_id.empty()) return {-1, "cancel arguments missing"};
     const std::string body = BuildCancelBody(session_id);
     const Envelope envelope =
-        PerformRequest("POST", "/api/v1/session/cancel", body, true, login_session_id,nullptr,5000);
+        PerformRequest("POST", "/api/v1/session/cancel", body, true, login_session_id, nullptr, {}, 5000);
     if (envelope.success) return {};
     return ToApiError(envelope);
 }
 
 NodeListResult GetNodeList(const std::string& login_session_id,const std::string& tenant_key,
-                           const std::atomic_bool* cancelled) {
+                           const std::atomic_bool* cancelled,
+                           const TimestampRetryObserver& on_timestamp_retry) {
     NodeListResult result;
     if (tenant_key.empty() || tenant_key.size()>4096) {
         result.error = {-1, "invalid deploy node arguments"};
@@ -310,7 +318,8 @@ NodeListResult GetNodeList(const std::string& login_session_id,const std::string
     if (!login_session_id.empty()) {
         const std::string body = BuildNodeListBody(nodes);
         const Envelope envelope =
-            PerformRequest("POST", "/api/v1/game/node_list", body, true, login_session_id,cancelled);
+            PerformRequest("POST", "/api/v1/game/node_list", body, true, login_session_id,
+                           cancelled, on_timestamp_retry);
         if (!envelope.success) {
             result.error = ToApiError(envelope);
         } else {

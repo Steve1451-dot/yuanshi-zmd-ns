@@ -24,6 +24,18 @@ int main() {
         "ENDFIELD_GAME_AGREEMENT_REQUIRED");
     assert(DescribeLauncherStatus("ENDFIELD_STREAM_DISPATCH_FAILED")->needs_action);
     assert(DescribeLauncherStatus("ENDFIELD_STREAM_NODES_FAILED")->needs_action);
+    constexpr std::string_view sync_time="Sync the Switch system clock via the internet, then try again.";
+    for (const auto* event : {"ENDFIELD_STREAM_LOGIN_FAILED","ENDFIELD_STREAM_NODES_FAILED",
+                             "ENDFIELD_STREAM_DISPATCH_FAILED","ENDFIELD_STREAM_QUEUE_FAILED"}) {
+        const auto clock_error=DescribeLauncherStatus(event,11201);
+        assert(clock_error && clock_error->needs_action && clock_error->detail==sync_time);
+        assert(DescribeLauncherStatus(event,11121)->detail==sync_time);
+        assert(DescribeLauncherStatus(event,-1028)->detail!=sync_time);
+        assert(PublishesLauncherStatus(event,false));
+    }
+    assert(DescribeLauncherStatus("ENDFIELD_GAME_AUTH_FAILED",11201)->detail!=sync_time);
+    assert(!PublishesLauncherStatus("ENDFIELD_TIMESTAMP_RETRY_WITHOUT_SERVER_TIME",false));
+    assert(!PublishesLauncherStatus("ENDFIELD_TIMESTAMP_RETRY_WITH_SERVER_TIME",false));
     assert(!DescribeLauncherStatus("ENDFIELD_PREVIOUS_SAVE_PENDING")->needs_action);
     assert(PublishesLauncherStatus("ENDFIELD_STREAM_DISPATCH_FAILED",false));
     assert(PublishesLauncherStatus("ENDFIELD_PREVIOUS_SAVE_PENDING",false));
