@@ -5,6 +5,7 @@
 #include <cassert>
 #include <functional>
 #include <algorithm>
+#include <tuple>
 
 namespace {
 std::atomic_bool cancelled{false};
@@ -157,6 +158,25 @@ int main() {
     Reset({{200,R"({"isSuccess":false,"error":{"code":12345,"msg":"synthetic-error"}})"}});
     const auto failed=Poll("synthetic-login","synthetic-session",&cancelled);
     assert(!failed.state && failed.error.http==200 && failed.error.code==12345 && paths.size()==1);
+    using Retry=std::tuple<long,long,bool>;
+    std::vector<Retry> timestamp_retries;
+    const TimestampRetryObserver observe_retry=[&](long code,long http,bool has_server_timestamp) {
+        timestamp_retries.emplace_back(code,http,has_server_timestamp);
+    };
+    const std::string clock_error=R"({"code":11201})";
+    Reset({{200,clock_error},{200,clock_error}});
+    const auto clock_failed=Poll("synthetic-login","synthetic-session",&cancelled,observe_retry);
+    assert(!clock_failed.state && clock_failed.error.code==11201 &&
+           clock_failed.error.http==200 && paths.size()==2);
+    assert((timestamp_retries==std::vector<Retry>{{11201,200,false}}));
+    timestamp_retries.clear();
+    Reset({{200,R"({"code":11201,"timestamp":1700000000})"},{200,assigned}});
+    const auto clock_recovered=Poll("synthetic-login","synthetic-session",&cancelled,observe_retry);
+    assert(clock_recovered.state && paths.size()==2);
+    assert((timestamp_retries==std::vector<Retry>{{11201,200,true}}));
+    Reset({{200,R"({"code":0,"data":null})"}});
+    const auto malformed_poll=Poll("synthetic-login","synthetic-session",&cancelled);
+    assert(!malformed_poll.state && malformed_poll.error.code==-1 && malformed_poll.error.http==200);
     Reset({{503,"{}"}});after_request=[]{cancelled=true;};
     assert(!Poll("synthetic-login","synthetic-session",&cancelled).state && paths.size()==1);
     Reset({{200,""}});transport_error_at=1;

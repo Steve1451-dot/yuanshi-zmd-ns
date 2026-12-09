@@ -15,6 +15,7 @@
 
 #include <optional>
 #include <atomic>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -25,6 +26,14 @@ namespace cloudgenshin::endfield {
 class EcdhP256;  // endfield/jwe.hpp
 
 namespace api {
+
+inline constexpr bool IsTimestampError(long code) {
+    return code == 11121 || code == 11201;
+}
+
+// Called before the time-related retry, with only safe diagnostic fields.
+using TimestampRetryObserver =
+    std::function<void(long code, long http, bool has_server_timestamp)>;
 
 // Web response envelope: {data, timestamp, error:{code,msg}, isSuccess}.
 struct Envelope {
@@ -65,7 +74,8 @@ struct ExchangeResult {
 // Exchanges an app-granted hg_token and U8 ticket for a cloud login session. Generates the
 // ephemeral ECDH key (epk_jwk) and decrypts vlink_tenant_data/tenant_params.
 ExchangeResult Exchange(const std::string& hg_token, const std::string& u8_token,
-                        const std::atomic_bool* cancelled=nullptr);
+                        const std::atomic_bool* cancelled=nullptr,
+                        const TimestampRetryObserver& on_timestamp_retry={});
 
 struct CloudCredentials {
     std::string hg_token; // Cloud-app OAuth grant, not the persisted passport token.
@@ -153,7 +163,8 @@ struct NodeListResult {
 // official SDK CDN (with one backup host), then enriches the node list.
 NodeListResult GetNodeList(const std::string& login_session_id,
                            const std::string& tenant_key,
-                           const std::atomic_bool* cancelled=nullptr);
+                           const std::atomic_bool* cancelled=nullptr,
+                           const TimestampRetryObserver& on_timestamp_retry={});
 
 struct DispatchInputs {
     std::string tenant_key;
@@ -193,9 +204,11 @@ struct PollResult {
 };
 
 DispatchResult Dispatch(const std::string& login_session_id, const DispatchInputs& inputs,
-                        const std::atomic_bool* cancelled=nullptr);
+                        const std::atomic_bool* cancelled=nullptr,
+                        const TimestampRetryObserver& on_timestamp_retry={});
 PollResult Poll(const std::string& login_session_id, const std::string& session_id,
-                const std::atomic_bool* cancelled=nullptr);
+                const std::atomic_bool* cancelled=nullptr,
+                const TimestampRetryObserver& on_timestamp_retry={});
 ApiError Cancel(const std::string& login_session_id, const std::string& session_id);
 
 // --- request builders (bytes covered by X-Signature) ---------------------
